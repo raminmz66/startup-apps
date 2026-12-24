@@ -24,7 +24,7 @@ else
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk' >/dev/null 2>&1; then
-        echo "GTK 4 or libadwaita for Python is missing. Install them, then run this again:" >&2
+        echo "GTK 4 or libadwaita for Python is missing. To install what is missing, run this, then run ./install.sh again:" >&2
         echo "  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" >&2
         exit 1
     fi

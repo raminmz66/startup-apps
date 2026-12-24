@@ -61,14 +61,16 @@ The module starts with `#!/usr/bin/python3`, because another Python on `PATH` ma
 
 ## Main window
 
-Title "Startup Apps", about 480 by 560, resizable. Header bar: + on the left ("Add app"), menu on the right.
+Title "Startup Apps", about 480 by 560, resizable. Header bar: + on the left ("Add app"), menu on the right. Tooltips: "Add app (Ctrl+N)", "Menu", "Remove" on the bin, "Edit" on a readable row.
 
 Under the heading "Start when you log in" is a list sorted by name, ignoring case. Turning an entry off does not move it. Each row has:
 
 - The icon. If it is missing, the generic `application-x-executable` icon.
 - The name, in the user's language when the file has it. If there is no readable name, the file name.
 - One line below: the comment, or the command when there is no comment. A warning replaces it.
-- A switch, then a bin button.
+- A warning icon if there is a warning, then a switch, then a bin button.
+
+The list leaves room below it, so a toast does not hide the last row for good.
 
 Clicking the row opens Edit. The list shows every `*.desktop` file in the user's folder, including `NoDisplay=true` entries, because the session starts those too.
 
@@ -78,7 +80,7 @@ Menu **(call)**: "Open Startup Folder" (creates the folder if needed) and "About
 
 A separate window over the main one, titled "Add Startup App", with the cursor in the search field.
 
-1. Search field, "Search installed apps". It matches the name, comment and command, ignoring case.
+1. Search field, "Search installed apps". It matches the name, comment and command, ignoring case. Enter adds the app when exactly one row matches and it is not added yet.
 2. "Custom command" row, "For a script or an app not in the list". It stays visible whatever the search finds, and opens the form.
 3. Installed apps sorted by name: every `Gio.AppInfo.get_all()` item whose `should_show()` is true. Each has an Add button.
 
@@ -99,7 +101,7 @@ One window, two uses:
 | Fields | Filled from the entry | Empty |
 | After saving | Closes | Closes, and closes the Add window |
 
-The fields are Name and Command. A fixed note under Command says: "Runs without a shell. For pipes, && or variables, use sh -c "..."".
+The fields are Name and Command. The cursor starts in Name, or in Command when the entry's warning is "Not found: ..." or "Cannot start. Check the command.". A fixed note under Command says: "Runs without a shell. For pipes, && or variables, use sh -c "..."".
 
 Checks, run as you type:
 
@@ -109,7 +111,7 @@ Checks, run as you type:
 | Command empty, in a new custom command or after the user cleared it | Save disabled |
 | Entry had no command and the field is still empty | Save allowed, so the name can be changed |
 | `GLib.shell_parse_argv` rejects the command | Save disabled, "Check the quotes in this command." |
-| Program not found | Save allowed, "Not found: PROGRAM. Use the full path; ~ and $HOME do not work here." |
+| Program not found | Save allowed, "Not found: PROGRAM. Use the full path; ~ and $HOME do not work here." A program that starts with `/`: "Not found: PROGRAM. Check the path." |
 | A changed command has a `%` that is not part of `%%` | Save allowed, "% has a special meaning here. Write %% for a plain %." |
 
 Show a message for an empty field only after the user has changed it.
@@ -126,9 +128,9 @@ The bin removes the entry at once and shows "Shutter removed" with Undo for 10 s
 
 1. Rename `x.desktop` to `.x.desktop.startup-apps-removed` in the same folder. The session reads only names ending in `.desktop`, so it ignores this file.
 2. Undo renames it back. A rename keeps the content, permissions, dates and link target.
-3. When the toast ends or the window closes, delete the renamed file. Leftovers with this suffix at startup come from a failed Undo or a killed app. Restore them like Undo does, so nothing is lost without a word.
+3. When the toast ends or the window closes, delete the renamed file. A renamed file that is still there at the next removal of the same entry is restored first, as Undo does, so it is not overwritten. Leftovers with this suffix at startup come from a failed Undo or a killed app. Restore them like Undo does, so nothing is lost without a word.
 
-Only the last removal can be undone, so one key press must never remove more than one entry: ignore Enter and Space while they repeat. A new removal first dismisses the previous toast, which makes step 3 run for it.
+Only the last removal can be undone, so one key press or double-click removes at most one entry: ignore Enter and Space while they repeat, and ignore a removal that comes within the system's double-click time of the last one. A new removal first dismisses the previous toast, which makes step 3 run for it.
 
 If `x.desktop` exists again when Undo is pressed, never overwrite it. If both are the same (same link target, or two regular files with the same bytes), delete the renamed file and show "Shutter is already back." If they differ, restore the removed one under the first free name (`x-2.desktop`, `x-3.desktop`) and show "Shutter restored as a second entry."
 
@@ -223,16 +225,18 @@ Some apps manage their own entry. Windscribe recreated its link at the second it
 
 | State | What the user sees |
 |---|---|
-| No entries, or no folder | "No Startup Apps", "Add apps that should open when you log in.", and an "Add App" button |
+| No entries, or no folder | A `system-run-symbolic` icon, "No Startup Apps", "Add apps that should start when you log in.", and an "Add App" button |
 | No search results | The message in Add window, with "Custom command" still there |
 | Switch cannot be saved | The switch returns to its old value. Toast: "Could not save NAME. Check that the startup folder can be written." |
 | Add fails | The button stays "Add". Same message, in the Add window |
 | Form cannot be saved | The window stays open with the text kept, and the same message |
 | Removal or Undo fails | The list shows what is really on disk. Toast: "Could not remove NAME." or "Could not restore NAME." |
-| Startup folder cannot be opened from the menu | Toast: "Could not open the startup folder." |
+| Startup folder cannot be made, from the menu | Toast: "Could not open the startup folder." With no file manager, GTK shows its own message |
 | Entry cannot be read | Row with the file name, warning icon and "Cannot be read". No switch, no Edit; the bin works |
 | Entry cannot start | Warning icon and the text from section 3 |
 | Folder changed by another program | The list updates by itself |
+
+A window shows one failure toast at a time: a new message replaces the old one.
 
 For outside changes, use one `Gio.FileMonitor` on the folder. Reload about 200 ms after the last event. It also worked when the folder did not exist at first. Compare the reloaded entries with the shown ones, and rebuild only if they differ, so the app's own writes do not disturb the keyboard focus. After a rebuild, put focus back on the same entry if it still exists. The Add window updates its "Added" marks from the same reload.
 
@@ -243,7 +247,7 @@ For outside changes, use one `Gio.FileMonitor` on the folder. Reload about 200 m
 | Tab, arrows, Enter, Space | Reach and use every row, switch and button |
 | Ctrl+N | Add app |
 | Ctrl+Z | Undo the last removal while its toast is visible |
-| Ctrl+W, Ctrl+Q | Close |
+| Ctrl+W, Ctrl+Q | Close the current window, About included |
 | Esc | Close the Add window or the form without saving |
 | Enter in the form | Save, when allowed |
 

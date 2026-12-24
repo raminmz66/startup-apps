@@ -237,6 +237,8 @@ def add_custom(name, command):
 def remove_entry(path):
     # ponytail: the hidden name is 22 bytes longer, so file names over 233 bytes cannot be removed.
     hidden = path.with_name(f".{path.name}{REMOVED}")
+    if os.path.lexists(hidden):
+        restore_entry(hidden)  # left by a failed Undo; the rename would overwrite it
     path.rename(hidden)
     return hidden
 
@@ -262,10 +264,6 @@ def restore_entry(hidden):
         return "same"
     hidden.rename(_free_path(path.stem))
     return "second"
-
-
-def purge(hidden):
-    hidden.unlink(missing_ok=True)
 
 
 def restore_leftovers():
@@ -323,7 +321,8 @@ def check_command(command, old):
         return False, "Check the quotes in this command."
     problem = program_problem(program)
     if problem == "missing":
-        return True, f"Not found: {program}. Use the full path; ~ and $HOME do not work here."
+        hint = "Check the path." if program.startswith("/") else "Use the full path; ~ and $HOME do not work here."
+        return True, f"Not found: {program}. {hint}"
     if problem:
         return True, BROKEN
     if command != old and "%" in command.replace("%%", ""):
@@ -334,7 +333,8 @@ def check_command(command, old):
 # The windows. Nothing above this line uses GTK widgets.
 
 # libadwaita dims subtitles; without opacity: 1 the warning is hard to read.
-CSS = b".broken .subtitle, .form-message { color: mix(@warning_color, @window_fg_color, 0.35); opacity: 1; }"
+CSS = (b".subtitle { opacity: 0.7; } "  # libadwaita's own dimming is too faint to read
+       b".broken .subtitle, .form-message { color: mix(@warning_color, @window_fg_color, 0.35); opacity: 1; }")
 
 
 REPEAT_GAP_MS = 2500  # longer than any key repeat delay
@@ -353,13 +353,6 @@ def icon_image(icon):
             or isinstance(gicon, Gio.FileIcon) and gicon.get_file().query_exists(None)):
         gicon = Gio.ThemedIcon.new("application-x-executable")
     return Gtk.Image(gicon=gicon, pixel_size=32)
-
-
-def message_toast(overlay, text):
-    # HIGH shows it at once, over an Undo toast.
-    toast = Adw.Toast(title=GLib.markup_escape_text(text), priority=Adw.ToastPriority.HIGH)
-    overlay.add_toast(toast)
-    return toast
 
 
 def _save_failed(name):
@@ -390,8 +383,10 @@ def _fail(window, text=None):
     if window.failure:
         window.failure.dismiss()  # "dismissed" clears it before this returns
     if text:
-        window.failure = message_toast(window.overlay, text)
+        # HIGH shows it at once, over an Undo toast.
+        window.failure = Adw.Toast(title=GLib.markup_escape_text(text), priority=Adw.ToastPriority.HIGH)
         window.failure.connect("dismissed", lambda _: setattr(window, "failure", None))
+        window.overlay.add_toast(window.failure)
 
 
 def _boxed_list():
@@ -406,8 +401,9 @@ class MainWindow(Adw.ApplicationWindow):
         self.rows = []
         self.removed = None  # (hidden file, name) of the removal that Undo can still take back
         self.toast = None  # its Undo toast
-        self.messages = set()  # message toasts that are up or waiting
+        self.failure = None  # the failure toast that is up
         self.timer = 0
+        self.removed_at = 0  # ms; when the last removal was asked for
         self.add_window = None  # the open Add window
         self.held = {}  # Enter and Space keys that are down: key code -> time of the last press
         self.guard_keys(self)
@@ -422,26 +418,28 @@ class MainWindow(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         add = Gtk.Button(icon_name="list-add-symbolic", action_name="win.add")
+        add.set_tooltip_text("Add app (Ctrl+N)")
         set_label(add, "Add app")
         header.pack_start(add)
         menu = Gio.Menu()
         menu.append("Open Startup Folder", "win.open-folder")
         menu.append("About Startup Apps", "win.about")
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
+        menu_button.set_tooltip_text("Menu")
         set_label(menu_button, "Menu")
         self.guard_keys(menu_button.get_popover())  # its key presses never reach the window
         header.pack_end(menu_button)
 
         self.add_button = Gtk.Button(label="Add App", action_name="win.add", halign=Gtk.Align.CENTER)
         self.add_button.add_css_class("suggested-action")
-        empty = Adw.StatusPage(title="No Startup Apps", description="Add apps that should open when you log in.",
-                               child=self.add_button)
+        empty = Adw.StatusPage(icon_name="system-run-symbolic", title="No Startup Apps",
+                               description="Add apps that should start when you log in.", child=self.add_button)
 
         self.list = _boxed_list()
         heading = Gtk.Label(label="Start when you log in", xalign=0)
         heading.add_css_class("heading")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                      margin_top=24, margin_bottom=24, margin_start=12, margin_end=12)
+                      margin_top=24, margin_bottom=80, margin_start=12, margin_end=12)  # room for a toast
         box.append(heading)
         box.append(self.list)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=Adw.Clamp(child=box))
@@ -512,13 +510,15 @@ class MainWindow(Adw.ApplicationWindow):
                             subtitle=_one_line(entry.warning or entry.comment or entry.command),
                             activatable=entry.readable)
         row.entry = entry
+        if entry.readable:
+            row.set_tooltip_text("Edit")
         row.connect("activated", lambda row: EntryForm(self, row.entry).present())
         if entry.warning:
             row.add_css_class("broken")
             warning = Gtk.Image(icon_name="dialog-warning-symbolic")
             warning.add_css_class("warning")
-            row.add_prefix(warning)
-        row.add_prefix(icon_image(entry.icon))  # add_prefix puts it in front of the warning
+            row.add_suffix(warning)
+        row.add_prefix(icon_image(entry.icon))
         row.switch = None
         if entry.readable:
             row.switch = Gtk.Switch(active=entry.enabled, valign=Gtk.Align.CENTER)
@@ -527,6 +527,7 @@ class MainWindow(Adw.ApplicationWindow):
             row.add_suffix(row.switch)
         row.bin = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
         row.bin.add_css_class("flat")
+        row.bin.set_tooltip_text("Remove")
         set_label(row.bin, f"Remove {entry.name}")
         row.bin.connect("clicked", self._remove)
         row.add_suffix(row.bin)
@@ -552,21 +553,21 @@ class MainWindow(Adw.ApplicationWindow):
         try:
             set_enabled(entry.path, on)
         except ERRORS:
-            self._say(_save_failed(entry.name))
+            _fail(self, _save_failed(entry.name))
             GLib.idle_add(switch.set_active, entry.enabled)
             GLib.idle_add(self.reload)  # the entry may be gone
             return True
         row.entry = entry._replace(enabled=on)  # any other difference on disk still redraws the row
         return False
 
-    def _say(self, text):
-        toast = message_toast(self.overlay, text)
-        toast.connect("dismissed", self.messages.discard)
-        self.messages.add(toast)
-
     # Removal and Undo
 
     def _remove(self, button):
+        # A double-click must not go on to the bin that moves under the pointer.
+        now = GLib.get_monotonic_time() // 1000
+        if now - self.removed_at < self.get_settings().props.gtk_double_click_time:
+            return
+        self.removed_at = now
         row = button.get_ancestor(Adw.ActionRow)
         entry, index = row.entry, self.rows.index(row)
         # The last removal is finished first: a second one of the same file reuses its hidden name.
@@ -577,7 +578,7 @@ class MainWindow(Adw.ApplicationWindow):
         try:
             hidden = remove_entry(entry.path)
         except OSError:
-            self._say(f"Could not remove {entry.name}.")
+            _fail(self, f"Could not remove {entry.name}.")
             self.reload()
             return
         self.removed = hidden, entry.name
@@ -595,15 +596,14 @@ class MainWindow(Adw.ApplicationWindow):
         self.toast.connect("dismissed", lambda _: self.forget_removal())
         self.undo.set_enabled(True)
         # A message still up would keep this toast, and its Undo button, waiting behind it.
-        for message in list(self.messages):
-            message.dismiss()
+        _fail(self)
         self.overlay.add_toast(self.toast)
 
     def forget_removal(self):
         """Delete the removed file for good. Safe to run twice."""
         if self.removed:
             with suppress(OSError):  # else the entry comes back at the next launch
-                purge(self.removed[0])
+                self.removed[0].unlink()
         self.removed = self.toast = None
         self.undo.set_enabled(False)
 
@@ -617,12 +617,12 @@ class MainWindow(Adw.ApplicationWindow):
         try:
             result = restore_entry(hidden)
         except OSError:
-            self._say(f"Could not restore {name}.")
+            _fail(self, f"Could not restore {name}.")
         else:
             if result == "same":
-                self._say(f"{name} is already back.")
+                _fail(self, f"{name} is already back.")
             elif result == "second":
-                self._say(f"{name} restored as a second entry.")
+                _fail(self, f"{name} restored as a second entry.")
         self.reload()
 
     def _dismiss_undo(self, toast):
@@ -633,11 +633,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _show_add(self, *_):
         self.add_window = AddWindow(self)
-        self.add_window.connect("close-request", self._add_closed)
+        self.add_window.connect("close-request", lambda _: setattr(self, "add_window", None))
         self.add_window.present()
-
-    def _add_closed(self, window):
-        self.add_window = None
 
     # Menu
 
@@ -646,12 +643,13 @@ class MainWindow(Adw.ApplicationWindow):
         try:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError:
-            self._say("Could not open the startup folder.")
+            _fail(self, "Could not open the startup folder.")
             return
         Gtk.show_uri(self, Gio.File.new_for_path(str(folder)).get_uri(), Gdk.CURRENT_TIME)
 
     def _about(self, *_):
-        about = Gtk.AboutDialog(transient_for=self, modal=True, program_name="Startup Apps", logo_icon_name=APP_ID,
+        about = Gtk.AboutDialog(application=self.get_application(), transient_for=self, modal=True,
+                                program_name="Startup Apps", logo_icon_name=APP_ID,
                                 comments="Choose which apps start when you log in.")
         self.guard_keys(about)
         about.present()
@@ -688,6 +686,7 @@ class AddWindow(Adw.Window):
                             margin_start=12, margin_end=12)
         app_list.set_placeholder(nothing)
         self.search.connect("search-changed", lambda _: app_list.invalidate_filter())
+        self.search.connect("activate", self._add_only_match)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
                       margin_top=16, margin_bottom=24, margin_start=12, margin_end=12)
@@ -725,6 +724,11 @@ class AddWindow(Adw.Window):
             row.button.set_label(word)
             row.button.set_sensitive(not added)
             set_label(row.button, f"{word} {row.app.name}")
+
+    def _add_only_match(self, _):
+        found = [row for row in self.rows if matches(row.app, self.search.get_text())]
+        if len(found) == 1 and found[0].button.get_sensitive():
+            found[0].button.emit("clicked")
 
     def _add(self, button, row):
         try:
@@ -793,7 +797,8 @@ class EntryForm(Adw.Window):
         card.append(_field("Command", self.command, self.messages[self.command], note))
         self.overlay = _fill(self, header, Adw.Clamp(child=card))
         self.set_default_widget(self.save)
-        self.name.grab_focus()
+        broken = entry and (entry.warning == BROKEN or entry.warning.startswith("Not found"))
+        (self.command if broken else self.name).grab_focus()
         self._check()
 
     def _changed(self, field):

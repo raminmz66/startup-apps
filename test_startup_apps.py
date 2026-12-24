@@ -88,7 +88,21 @@ def test_warnings(folder, tmp_path):
         (['Exec=sh -c "abc'], broken), ([], broken), ([f"Exec={script}"], broken),
     ]:
         assert sa.read_entry(put(folder / "x.desktop", "Name=X", *keys)).warning == warning, keys
-    assert sa.read_entry(put(folder / "x.desktop", "Name=X", "Exec=sh", head="[Desktop Entry]\n")).warning == broken
+    no_type = put(folder / "x.desktop", "Name=X", "Exec=sh", head="[Desktop Entry]\n")
+    assert sa.read_entry(no_type).warning == broken
+    no_type = put(folder / "x.desktop", "Name=X", "Exec=sh", "OnlyShowIn=KDE;", head="[Desktop Entry]\n")
+    assert sa.read_entry(no_type).warning == "Does not start on this desktop"
+
+
+def test_a_file_in_the_current_folder_is_not_the_program(folder, tmp_path, monkeypatch):
+    put(tmp_path / "nope")
+    monkeypatch.chdir(tmp_path)
+    assert sa.read_entry(put(folder / "x.desktop", "Name=X", "Exec=nope")).warning == "Not found: nope"
+
+
+def test_user_folder_without_xdg_config_home(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert sa.user_folder() == tmp_path / "home" / ".config" / "autostart"
 
 
 def test_unreadable(folder):
@@ -228,11 +242,12 @@ def test_restore_when_the_entry_is_back(folder, tmp_path):
     assert sa.restore_entry(hidden) == "second"
 
 
-def test_purge(folder):
-    hidden = sa.remove_entry(put(folder / "x.desktop", "Name=X"))
-    sa.purge(hidden)
-    sa.purge(hidden)
-    assert list(folder.iterdir()) == []
+def test_remove_keeps_a_leftover_copy(folder):
+    path = put(folder / "x.desktop", "Name=Old")
+    sa.remove_entry(path)  # its Undo failed, so the hidden copy stayed
+    put(path, "Name=New")
+    hidden = sa.remove_entry(path)
+    assert "Name=New" in lines(hidden) and "Name=Old" in lines(folder / "x-2.desktop")
 
 
 def test_restore_leftovers(folder):
@@ -407,6 +422,7 @@ def test_check_command(tmp_path):
         ("sh", None, (True, "")), ("", "", (True, "")), (" ", None, (False, "Enter a command.")),
         ("", "sh", (False, "Enter a command.")), ('sh "a', None, (False, "Check the quotes in this command.")),
         ("nope a", None, (True, "Not found: nope." + tail)), ("~/x", None, (True, "Not found: ~/x." + tail)),
+        ("/no/such a", None, (True, "Not found: /no/such. Check the path.")),
         ("sh 50%", None, (True, percent)), ("sh 50%%", None, (True, "")), ("sh %%%", "", (True, percent)),
         ("sh %U", "sh %U", (True, "")), ("sh %U", " sh %U ", (True, "")), ("sh  %U", "sh %U", (True, percent)),
         (str(script), None, (True, "Cannot start. Check the command.")),
@@ -453,6 +469,7 @@ def test_install_without_gtk(tmp_path):
     result = install(home, PYTHONPATH=str(fake))
     assert result.returncode == 1 and files(home) == []
     assert "sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" in result.stdout + result.stderr
+    assert "then run ./install.sh again:" in result.stderr
 
 
 def test_install_refuses_an_unknown_argument(tmp_path):
