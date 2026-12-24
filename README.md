@@ -8,7 +8,7 @@ With it you can:
 - add an installed app from a searchable list, or type a custom command
 - click an entry to change its name or command
 - remove an entry, and undo that for 10 seconds
-- see which entries cannot start or do not start on your desktop
+- see which entries will not start, and why
 
 It works on the entries in your startup folder, `~/.config/autostart`. It does not show system entries in `/etc/xdg/autostart`, systemd units or cron jobs. If an entry is a link and you edit it or turn it on or off, the link becomes a local copy and the file it pointed to stays as it was.
 
