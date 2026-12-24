@@ -1,0 +1,294 @@
+import os, subprocess, sys
+from pathlib import Path
+import pytest
+
+os.environ["XDG_CURRENT_DESKTOP"] = "ubuntu:GNOME"  # GLib reads it once
+import startup_apps as sa
+
+ON, OFF = "X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false"
+HEAD = "[Desktop Entry]\nType=Application\n"
+
+
+@pytest.fixture(autouse=True)
+def folder(tmp_path, monkeypatch):
+    for var, sub in {"HOME": "home", "XDG_CONFIG_HOME": "config", "XDG_CONFIG_DIRS": "etc", "XDG_DATA_DIRS": "share"}.items():
+        monkeypatch.setenv(var, str(tmp_path / sub))
+    monkeypatch.setenv("LANGUAGE", "en")
+    return tmp_path / "config" / "autostart"
+
+
+def put(path, *lines, head=HEAD):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(head + "".join(line + "\n" for line in lines))
+    return path
+
+
+def lines(path):
+    return [line for line in path.read_text().splitlines() if line]
+
+
+@pytest.mark.parametrize("keys, enabled", [
+    ([], True), ([ON], True), ([OFF], False), (["Hidden=true"], False), (["Hidden=true", OFF], False),
+    (["Hidden=true", ON], False), (["Hidden=false"], True), (["Hidden=yes"], True),
+    (["X-GNOME-Autostart-enabled=yes"], False),
+])
+def test_enabled(folder, keys, enabled):
+    assert sa.read_entry(put(folder / "x.desktop", "Name=X", "Exec=sh", *keys)).enabled is enabled
+
+
+def test_off_leaves_hidden_alone_and_on_removes_it(folder):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh", "Hidden=true")
+    sa.set_enabled(path, False)
+    assert OFF in lines(path) and "Hidden=true" in lines(path)
+    sa.set_enabled(path, True)
+    assert ON in lines(path) and "Hidden" not in path.read_text()
+
+
+def test_save_keeps_everything_else_and_the_mode(folder):
+    path = put(folder / "x.desktop", "# note", "Name=X", "Name[fa]=نام", "Exec=sh", "X-Odd=1", "",
+               "[Desktop Action new]", "Name=New", "Exec=foo")
+    before = lines(path)
+    path.chmod(0o640)
+    sa.set_enabled(path, False)
+    after = lines(path)
+    after.remove(OFF)
+    assert after == before
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: sa.set_enabled(p, False),
+    lambda p: sa.edit_entry(sa.read_entry(p), "New", "sh"),
+])
+def test_a_link_becomes_a_copy(folder, tmp_path, change):
+    target = put(tmp_path / "target", "Name=X", "Exec=sh")
+    before = target.read_bytes()
+    path = folder / "x.desktop"
+    folder.mkdir(parents=True)
+    path.symlink_to(target)
+    change(path)
+    assert not path.is_symlink() and target.read_bytes() == before
+
+
+def test_warnings(folder, tmp_path):
+    good = put(tmp_path / "a b" / "run")
+    good.chmod(0o755)
+    script = put(tmp_path / "script")
+    script.chmod(0o644)
+    broken = "Cannot start. Check the command."
+    for keys, warning in [
+        ([f'Exec="{good}" %U'], ""), (["Exec=env X=y /no/such"], ""), (['Exec=sh -c "missing"'], ""),
+        (["Exec=sh", "Hidden=true"], ""), (["DBusActivatable=true"], ""),
+        (["Exec=/no/such"], "Not found: /no/such"), (["Exec=nope x"], "Not found: nope"),
+        (['Exec="/no/such dir/a" b'], "Not found: /no/such dir/a"),
+        ([f"Exec={tmp_path}/home/bin/x"], "Not found: ~/bin/x"),
+        (["Exec=~/bin/x"], "Not found: ~/bin/x"), (["Exec=$HOME/bin/x"], "Not found: $HOME/bin/x"),
+        (["Exec=sh", "TryExec=nope"], "Not found: nope"),
+        (["Exec=/no/such", "OnlyShowIn=KDE;"], "Does not start on this desktop"),
+        (['Exec=sh -c "abc'], broken), ([], broken), ([f"Exec={script}"], broken),
+    ]:
+        assert sa.read_entry(put(folder / "x.desktop", "Name=X", *keys)).warning == warning, keys
+    assert sa.read_entry(put(folder / "x.desktop", "Name=X", "Exec=sh", head="[Desktop Entry]\n")).warning == broken
+
+
+def test_unreadable(folder):
+    put(folder / "garbage.desktop", head="garbage\n")
+    put(folder / "empty.desktop", head="")
+    put(folder / "other.desktop", head="[Other]\na=1\n")
+    (folder / "link.desktop").symlink_to("/no/such")
+    entries = sa.list_entries()
+    assert [e.name for e in entries] == ["empty.desktop", "garbage.desktop", "link.desktop", "other.desktop"]
+    assert all(e.warning == "Cannot be read" and not e.readable for e in entries)
+
+
+def test_names(folder, monkeypatch):
+    path = put(folder / "x.desktop", "Name=X", "Name[fa]=نام", "Comment=C", "Icon=foo.png", "Exec=/no/such")
+    assert sa.read_entry(path)[1:5] == ("X", "/no/such", "C", "foo")
+    monkeypatch.setenv("LANGUAGE", "fa")
+    assert sa.read_entry(path).name == "نام"
+    for raw in (b"Name=\xff", b"Name=  ", b"X-A=1"):
+        path.write_bytes(HEAD.encode() + raw + b"\nExec=sh\n")
+        assert sa.read_entry(path).name == "x.desktop"
+
+
+def test_list(folder):
+    assert sa.list_entries() == []
+    for name in ("beta", "Alpha", "Gamma"):
+        put(folder / f"{name}.desktop", f"Name={name}", "Exec=sh", "NoDisplay=true")
+    put(folder / "notes.txt")
+    (folder / "dir.desktop").mkdir()
+    assert [e.name for e in sa.list_entries()] == ["Alpha", "beta", "Gamma"]
+
+
+def test_edit_without_a_change_writes_nothing(folder, tmp_path):
+    folder.mkdir(parents=True)
+    path = folder / "x.desktop"
+    path.symlink_to(put(tmp_path / "target", "Name=X", "Exec=sh"))
+    sa.edit_entry(sa.read_entry(path), " X ", "sh ")
+    assert path.is_symlink()
+
+
+def test_edit_name_changes_the_key_it_was_read_from(folder, monkeypatch):
+    monkeypatch.setenv("LANGUAGE", "fa")
+    path = put(folder / "x.desktop", "Name=X", "Name[fa]=نام", "Exec=sh", "TryExec=sh")
+    sa.edit_entry(sa.read_entry(path), "نو", "sh")
+    assert lines(path)[2:] == ["Name=X", "Name[fa]=نو", "Exec=sh", "TryExec=sh"]
+
+
+def test_edit_command(folder):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh", "TryExec=sh", "DBusActivatable=true")
+    entry = sa.read_entry(path)
+    with path.open("a") as f:
+        f.write("X-Other=1\n")
+    command = 'sh -c "echo \\"q\\" \\\\ 50%% && $X"'
+    sa.edit_entry(entry, "X", command)
+    assert sa.read_entry(path).command == command
+    assert "TryExec" not in path.read_text()
+    assert {"DBusActivatable=false", "X-Other=1", "Name=X"} <= set(lines(path))
+
+
+def test_changes_to_a_vanished_entry_fail(folder):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh")
+    entry = sa.read_entry(path)
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        sa.edit_entry(entry, "Y", "sh")
+    for change in (lambda: sa.set_enabled(path, False), lambda: sa.remove_entry(path)):
+        with pytest.raises(sa.ERRORS):
+            change()
+    assert list(folder.iterdir()) == []
+
+
+def test_add_app(folder, tmp_path):
+    source = put(tmp_path / "share" / "org.x.App.desktop", "Name=X", "Name[fa]=نام", "Icon=x", "Exec=sh %U",
+                 "TryExec=sh", "DBusActivatable=true", "Hidden=true")
+    before = source.read_bytes()
+    path = sa.add_app(source, "org.x.App.desktop")
+    assert path == folder / "org.x.App.desktop" and folder.stat().st_mode & 0o777 == 0o700
+    assert set(lines(path)) == set(lines(source)) - {"DBusActivatable=true", "Hidden=true"} | {"DBusActivatable=false", ON}
+    assert source.read_bytes() == before
+    path.write_text("mine")
+    with pytest.raises(FileExistsError):
+        sa.add_app(source, "org.x.App.desktop")
+    assert path.read_text() == "mine"
+    path.unlink()
+    path.symlink_to("/no/such")
+    with pytest.raises(FileExistsError):
+        sa.add_app(source, "org.x.App.desktop")
+    assert path.is_symlink()
+
+
+def test_add_app_does_not_invent_a_dbus_key(tmp_path):
+    source = put(tmp_path / "a.desktop", "Name=X", "Exec=sh")
+    assert "DBusActivatable" not in sa.add_app(source, "a.desktop").read_text()
+
+
+def test_add_custom(folder, tmp_path):
+    path = sa.add_custom("My App!", "sh -c 'a b'")
+    assert path == folder / "custom-my-app.desktop"
+    assert set(lines(path)) == {"[Desktop Entry]", "Type=Application", "Name=My App!", "Exec=sh -c 'a b'", ON}
+    put(tmp_path / "etc" / "autostart" / "custom-my-app-2.desktop")
+    put(tmp_path / "share" / "gnome" / "autostart" / "custom-my-app-3.desktop")
+    assert sa.add_custom("My App!", "sh").name == "custom-my-app-4.desktop"
+    assert sa.add_custom("پشتیبان", "sh").name == "custom-command.desktop"
+    assert len(sa.add_custom("a" * 300, "sh").name) < 200
+
+
+def test_remove_and_restore(folder, tmp_path):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh")
+    path.chmod(0o640)
+    before = path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns
+    hidden = sa.remove_entry(path)
+    assert hidden == folder / ".x.desktop.startup-apps-removed" and sa.list_entries() == []
+    assert sa.restore_entry(hidden) == "restored"
+    assert (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) == before
+    path.unlink()
+    path.symlink_to("/no/such")
+    assert sa.restore_entry(sa.remove_entry(path)) == "restored"
+    assert os.readlink(path) == "/no/such"
+
+
+def test_restore_when_the_entry_is_back(folder, tmp_path):
+    path = put(folder / "x.desktop", "Name=X")
+    hidden = sa.remove_entry(path)
+    put(path, "Name=X")
+    assert sa.restore_entry(hidden) == "same" and list(folder.iterdir()) == [path]
+    hidden = sa.remove_entry(path)
+    put(path, "Name=Other")
+    assert sa.restore_entry(hidden) == "second"
+    assert "Name=Other" in path.read_text() and "Name=X" in (folder / "x-2.desktop").read_text()
+    path.unlink()
+    target = put(tmp_path / "target", "Name=X")
+    path.symlink_to(target)
+    hidden = sa.remove_entry(path)
+    path.symlink_to(target)
+    assert sa.restore_entry(hidden) == "same"
+    hidden = sa.remove_entry(path)
+    put(path, "Name=X")  # same bytes, but a file and not a link
+    assert sa.restore_entry(hidden) == "second"
+
+
+def test_purge(folder):
+    sa.purge_leftovers()  # no folder yet
+    keep = put(folder / "keep.desktop", "Name=K")
+    hidden = sa.remove_entry(put(folder / "x.desktop", "Name=X"))
+    sa.purge(hidden)
+    sa.purge(hidden)
+    sa.remove_entry(put(folder / "y.desktop", "Name=Y"))
+    sa.purge_leftovers()
+    assert list(folder.iterdir()) == [keep]
+
+
+def test_read_only_folder(folder, tmp_path):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh")
+    hidden = sa.remove_entry(put(folder / "y.desktop", "Name=Y"))
+    before = {p: p.read_bytes() for p in folder.iterdir()}
+    folder.chmod(0o555)
+    try:
+        for change in (lambda: sa.set_enabled(path, False), lambda: sa.edit_entry(sa.read_entry(path), "Y", "sh"),
+                       lambda: sa.add_app(path, "z.desktop"), lambda: sa.add_custom("Z", "sh"),
+                       lambda: sa.remove_entry(path), lambda: sa.restore_entry(hidden)):
+            with pytest.raises(sa.ERRORS):
+                change()
+        assert {p: p.read_bytes() for p in folder.iterdir()} == before
+    finally:
+        folder.chmod(0o755)
+
+
+def test_system_twin(tmp_path):
+    put(tmp_path / "etc" / "autostart" / "a.desktop")
+    put(tmp_path / "share" / "gnome" / "autostart" / "b.desktop")
+    assert sa.has_system_twin("a.desktop") and sa.has_system_twin("b.desktop") and not sa.has_system_twin("c.desktop")
+
+
+@pytest.mark.parametrize("raw, readable", [(b"\xff\xfe=1", True), (b"X-\xc3=1", True), (b"Name[\xff]=a", False)])
+def test_bytes_that_are_not_utf8_in_a_key(folder, raw, readable):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh", "TryExec=sh")
+    path.write_bytes(path.read_bytes() + raw + b"\n")
+    before = path.read_bytes()
+    entry = sa.read_entry(path)
+    assert entry.readable is readable
+    if readable:
+        sa.edit_entry(entry, "Y", "sh -c x")
+        sa.set_enabled(path, False)
+        assert raw in path.read_bytes() and sa.read_entry(path).command == "sh -c x"
+    else:
+        with pytest.raises(sa.ERRORS):
+            sa.set_enabled(path, False)
+        assert path.read_bytes() == before
+
+
+def test_an_emptied_entry_is_not_written_to(folder):
+    path = put(folder / "x.desktop", head="")
+    with pytest.raises(sa.ERRORS):
+        sa.set_enabled(path, False)
+    assert path.read_bytes() == b""
+
+
+def test_a_file_name_that_is_not_utf8(folder):
+    path = put(folder / os.fsdecode(b"\xff.desktop"), "Exec=sh")
+    before = path.read_bytes()
+    assert sa.read_entry(path).name == "\ufffd.desktop"
+    with pytest.raises(sa.ERRORS):
+        sa.set_enabled(path, False)
+    assert path.read_bytes() == before
