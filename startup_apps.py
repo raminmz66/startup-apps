@@ -268,9 +268,11 @@ def purge(hidden):
     hidden.unlink(missing_ok=True)
 
 
-def purge_leftovers():
+def restore_leftovers():
+    """A hidden file found at startup comes from a failed Undo or a killed app: bring it back."""
     for hidden in user_folder().glob(f".*.desktop{REMOVED}"):
-        purge(hidden)
+        with suppress(OSError):  # it stays for the next launch
+            restore_entry(hidden)
 
 
 # Installed apps and the form's checks
@@ -335,6 +337,9 @@ def check_command(command, old):
 CSS = b".broken .subtitle, .form-message { color: mix(@warning_color, @window_fg_color, 0.35); opacity: 1; }"
 
 
+REPEAT_GAP_MS = 2500  # longer than any key repeat delay
+
+
 def set_label(widget, text):
     widget.update_property([Gtk.AccessibleProperty.LABEL], [text])
 
@@ -394,6 +399,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.messages = set()  # message toasts that are up or waiting
         self.timer = 0
         self.add_window = None  # the open Add window
+        self.held = {}  # Enter and Space keys that are down: key code -> time of the last press
+        self.guard_keys(self)
 
         self.undo = Gio.SimpleAction(name="undo", enabled=False)
         self.undo.connect("activate", self._undo)
@@ -412,6 +419,7 @@ class MainWindow(Adw.ApplicationWindow):
         menu.append("About Startup Apps", "win.about")
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
         set_label(menu_button, "Menu")
+        self.guard_keys(menu_button.get_popover())  # its key presses never reach the window
         header.pack_end(menu_button)
 
         self.add_button = Gtk.Button(label="Add App", action_name="win.add", halign=Gtk.Align.CENTER)
@@ -441,6 +449,26 @@ class MainWindow(Adw.ApplicationWindow):
         self.monitor = folder.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
         self.monitor.connect("changed", self._folder_changed)
         self.reload()
+
+    # Keys
+
+    def guard_keys(self, widget):
+        """One press does one thing: a held Enter or Space must not go on to the next bin, row or window."""
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._key_pressed)
+        keys.connect("key-released", lambda _, value, code, state: self.held.pop(code, None))
+        widget.add_controller(keys)
+
+    def _key_pressed(self, keys, value, code, state):
+        if value not in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            return False
+        now = keys.get_current_event_time()
+        # The time limit frees a key whose release went to another application.
+        repeated = code in self.held and now - self.held[code] < REPEAT_GAP_MS
+        self.held[code] = now
+        if value == Gdk.KEY_space and isinstance(keys.get_widget().get_root().get_focus(), Gtk.Text):
+            return False  # a held Space still types spaces
+        return repeated
 
     # The list
 
@@ -518,7 +546,7 @@ class MainWindow(Adw.ApplicationWindow):
             GLib.idle_add(switch.set_active, entry.enabled)
             GLib.idle_add(self.reload)  # the entry may be gone
             return True
-        row.entry = read_entry(entry.path)
+        row.entry = entry._replace(enabled=on)  # any other difference on disk still redraws the row
         return False
 
     def _say(self, text):
@@ -554,7 +582,7 @@ class MainWindow(Adw.ApplicationWindow):
             text = f"{entry.name} removed"
         self.toast = Adw.Toast(title=GLib.markup_escape_text(text), button_label="Undo",
                                action_name="win.undo", timeout=10)
-        self.toast.connect("dismissed", self._toast_dismissed)
+        self.toast.connect("dismissed", lambda _: self.forget_removal())
         self.undo.set_enabled(True)
         # A message still up would keep this toast, and its Undo button, waiting behind it.
         for message in list(self.messages):
@@ -564,23 +592,18 @@ class MainWindow(Adw.ApplicationWindow):
     def forget_removal(self):
         """Delete the removed file for good. Safe to run twice."""
         if self.removed:
-            with suppress(OSError):  # purge_leftovers tries again at the next launch
+            with suppress(OSError):  # else the entry comes back at the next launch
                 purge(self.removed[0])
         self.removed = self.toast = None
         self.undo.set_enabled(False)
 
-    def _toast_dismissed(self, toast):
-        if toast == self.toast:
-            self.forget_removal()
-
     def _undo(self, *_):
         removed, self.removed = self.removed, None  # from here on nothing deletes the hidden file
-        if removed:
-            GLib.idle_add(self._restore, *removed)
-
-    def _restore(self, hidden, name):
-        if self.toast:  # Ctrl+Z; the Undo button has dismissed it already
-            self.toast.dismiss()
+        if not removed:
+            return
+        # Ctrl+Z leaves the toast up. Dismiss it later, and only that one: a new removal may come first.
+        GLib.idle_add(self._dismiss_undo, self.toast)
+        hidden, name = removed
         try:
             result = restore_entry(hidden)
         except OSError:
@@ -591,7 +614,10 @@ class MainWindow(Adw.ApplicationWindow):
             elif result == "second":
                 self._say(f"{name} restored as a second entry.")
         self.reload()
-        return GLib.SOURCE_REMOVE
+
+    def _dismiss_undo(self, toast):
+        if toast == self.toast:  # else the Undo button or a removal has dismissed it
+            toast.dismiss()
 
     # Add
 
@@ -607,12 +633,18 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _open_folder(self, *_):
         folder = user_folder()
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            self._say("Could not open the startup folder.")
+            return
         Gtk.show_uri(self, Gio.File.new_for_path(str(folder)).get_uri(), Gdk.CURRENT_TIME)
 
     def _about(self, *_):
-        Gtk.AboutDialog(transient_for=self, modal=True, program_name="Startup Apps", logo_icon_name=APP_ID,
-                        comments="Choose which apps start when you log in.").present()
+        about = Gtk.AboutDialog(transient_for=self, modal=True, program_name="Startup Apps", logo_icon_name=APP_ID,
+                                comments="Choose which apps start when you log in.")
+        self.guard_keys(about)
+        about.present()
 
 
 class AddWindow(Adw.Window):
@@ -620,6 +652,7 @@ class AddWindow(Adw.Window):
         super().__init__(title="Add Startup App", application=main.get_application(), transient_for=main,
                          modal=True, default_width=480, default_height=560)
         self.main = main
+        main.guard_keys(self)
 
         self.search = Gtk.SearchEntry(margin_top=12, margin_start=12, margin_end=12)
         self.search.get_delegate().set_placeholder_text("Search installed apps")  # GTK 4.6 has no property for it
@@ -718,6 +751,7 @@ class EntryForm(Adw.Window):
         super().__init__(title="Edit Startup App" if entry else "Custom Command", application=main.get_application(),
                          transient_for=add_window or main, modal=True, default_width=480)
         self.main, self.entry, self.add_window = main, entry, add_window
+        main.guard_keys(self)
         self.touched = set()  # no "Enter a ..." before the user has changed that field
 
         header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
@@ -786,8 +820,7 @@ def main():
     window = None
 
     def startup(app):
-        with suppress(OSError):
-            purge_leftovers()
+        restore_leftovers()
         css = Gtk.CssProvider()
         css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,

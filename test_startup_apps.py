@@ -229,14 +229,37 @@ def test_restore_when_the_entry_is_back(folder, tmp_path):
 
 
 def test_purge(folder):
-    sa.purge_leftovers()  # no folder yet
-    keep = put(folder / "keep.desktop", "Name=K")
     hidden = sa.remove_entry(put(folder / "x.desktop", "Name=X"))
     sa.purge(hidden)
     sa.purge(hidden)
-    sa.remove_entry(put(folder / "y.desktop", "Name=Y"))
-    sa.purge_leftovers()
-    assert list(folder.iterdir()) == [keep]
+    assert list(folder.iterdir()) == []
+
+
+def test_restore_leftovers(folder):
+    sa.restore_leftovers()  # no folder yet
+    gone, back = put(folder / "gone.desktop", "Name=G"), put(folder / "back.desktop", "Name=Old")
+    sa.remove_entry(gone)
+    sa.remove_entry(back)
+    put(back, "Name=New")
+    sa.restore_leftovers()
+    assert sorted(p.name for p in folder.iterdir()) == ["back-2.desktop", "back.desktop", "gone.desktop"]
+    assert "Name=New" in lines(back) and "Name=Old" in lines(folder / "back-2.desktop")
+
+
+def test_one_leftover_that_fails_does_not_stop_the_others(folder, monkeypatch):
+    for name in ("a", "b"):
+        sa.remove_entry(put(folder / f"{name}.desktop", "Name=X"))
+    restore, calls = sa.restore_entry, []
+
+    def fail_first(hidden):
+        calls.append(hidden)
+        if len(calls) == 1:
+            raise PermissionError(hidden)
+        return restore(hidden)
+
+    monkeypatch.setattr(sa, "restore_entry", fail_first)
+    sa.restore_leftovers()
+    assert len(calls) == 2 and calls[0].exists() and not calls[1].exists()
 
 
 def test_read_only_folder(folder, tmp_path):
