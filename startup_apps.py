@@ -404,7 +404,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.failure = None  # the failure toast that is up
         self.timer = 0
         self.press = None  # event time of a mouse press that no key press has followed
-        self.removed_press = 0  # event time of the press that removed the last entry
+        self.bin_press = 0  # event time of the last press on a bin
         click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)  # on the window: rows are rebuilt
         click.connect("pressed", lambda gesture, *_: setattr(self, "press", gesture.get_current_event_time()))
         self.add_controller(click)
@@ -569,14 +569,14 @@ class MainWindow(Adw.ApplicationWindow):
     # Removal and Undo
 
     def _remove(self, button):
-        # A double-click must not go on to the bin that moves under the pointer. Compare when the two presses
+        # A double or triple click must not go on to the bin that moves under the pointer. Compare when the presses
         # were made, not when they are handled: a busy app handles clicks late.
         press, self.press = self.press, None
         if press is not None:  # None: the keyboard or a screen reader asked
             # % 2**32: the event clock wraps around.
-            if (press - self.removed_press) % 2**32 < self.get_settings().props.gtk_double_click_time:
+            since, self.bin_press = (press - self.bin_press) % 2**32, press
+            if since < self.get_settings().props.gtk_double_click_time:
                 return
-            self.removed_press = press
         row = button.get_ancestor(Adw.ActionRow)
         entry, index = row.entry, self.rows.index(row)
         # The last removal is finished first: a second one of the same file reuses its hidden name.

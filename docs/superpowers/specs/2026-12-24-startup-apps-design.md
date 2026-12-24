@@ -130,7 +130,7 @@ The bin removes the entry at once and shows "Shutter removed" with Undo for 10 s
 2. Undo renames it back. A rename keeps the content, permissions, dates and link target.
 3. When the toast ends or the window closes, delete the renamed file. A renamed file that is still there at the next removal of the same entry is restored first, as Undo does, so it is not overwritten. Leftovers with this suffix at startup come from a failed Undo or a killed app. Restore them like Undo does, so nothing is lost without a word.
 
-Only the last removal can be undone, so one key press or double-click removes at most one entry: ignore Enter and Space while they repeat, and ignore a mouse removal whose press came within the system's double-click time of the press that removed the last one. A new removal first dismisses the previous toast, which makes step 3 run for it.
+Only the last removal can be undone, so one key press, double-click or triple-click removes at most one entry: ignore Enter and Space while they repeat, and ignore a mouse removal whose press came within the system's double-click time of the previous press on a bin. A new removal first dismisses the previous toast, which makes step 3 run for it.
 
 If `x.desktop` exists again when Undo is pressed, never overwrite it. If both are the same (same link target, or two regular files with the same bytes), delete the renamed file and show "Shutter is already back." If they differ, restore the removed one under the first free name (`x-2.desktop`, `x-3.desktop`) and show "Shutter restored as a second entry."
 
