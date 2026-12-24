@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 APP_ID = "io.github.raminmz66.StartupApps"
 ERRORS = (OSError, GLib.Error)
@@ -381,7 +381,17 @@ def _fill(window, header, body):
     content.append(header)
     content.append(overlay)
     window.set_content(content)
+    window.failure = None  # the failure toast that is up
     return overlay
+
+
+def _fail(window, text=None):
+    """One failure toast at a time: dismiss the last one, then show text if there is any."""
+    if window.failure:
+        window.failure.dismiss()  # "dismissed" clears it before this returns
+    if text:
+        window.failure = message_toast(window.overlay, text)
+        window.failure.connect("dismissed", lambda _: setattr(window, "failure", None))
 
 
 def _boxed_list():
@@ -721,8 +731,9 @@ class AddWindow(Adw.Window):
             add_app(row.app.source, row.app.id)
         except ERRORS:
             if not os.path.lexists(user_folder() / row.app.id):  # else it was there already
-                message_toast(self.overlay, _save_failed(row.app.name))
+                _fail(self, _save_failed(row.app.name))
                 return
+        _fail(self)
         row.grab_focus()
         self.main.reload()  # marks the button too
 
@@ -739,8 +750,12 @@ def _field(title, entry, *below):
 
 
 def _caption(text=""):
-    label = Gtk.Label(label=text, xalign=0, wrap=True)
+    # WORD_CHAR: a long path without spaces must not widen the form.
+    label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
     label.add_css_class("caption")
+    no_hyphens = Pango.AttrList()
+    no_hyphens.insert(Pango.attr_insert_hyphens_new(False))  # they would look like part of the path
+    label.set_attributes(no_hyphens)
     return label
 
 
@@ -770,7 +785,7 @@ class EntryForm(Adw.Window):
             field.connect("changed", self._changed)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START,
-                       margin_top=24, margin_bottom=24, margin_start=12, margin_end=12)
+                       margin_top=24, margin_bottom=80, margin_start=12, margin_end=12)  # room for the failure toast
         card.add_css_class("card")
         card.append(_field("Name", self.name, self.messages[self.name]))
         card.append(Gtk.Separator())
@@ -806,7 +821,7 @@ class EntryForm(Adw.Window):
                 add_custom(name, command)
         except ERRORS as error:
             gone = self.entry and isinstance(error, FileNotFoundError)
-            message_toast(self.overlay, "This entry no longer exists." if gone else _save_failed(name.strip()))
+            _fail(self, "This entry no longer exists." if gone else _save_failed(name.strip()))
             return
         self.close()
         if self.add_window:

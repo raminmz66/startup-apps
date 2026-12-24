@@ -383,19 +383,19 @@ def test_matches():
     assert not sa.matches(a, "firefox")
 
 
-def test_installed_apps(tmp_path, monkeypatch):
+def test_installed_apps(tmp_path):
     # GLib reads XDG_DATA_DIRS once per process, so ask a fresh one.
     share = tmp_path / "data" / "applications"
-    put(share / "b.desktop", "Name=beta", "Exec=sh -c b")
-    put(share / "a.desktop", "Name=Alpha", "Comment=First", "Exec=sh %U", "Icon=x")
+    put(share / "b.desktop", "Name=Beta", "Exec=sh -c b")
+    put(share / "a.desktop", "Name=alpha", "Comment=First", "Exec=sh %U", "Icon=x")
     put(share / "hidden.desktop", "Name=Hidden", "Exec=sh", "NoDisplay=true")
     put(share / os.fsdecode(b"bad\xff.desktop"), "Name=Bad name", "Exec=sh")
     code = "import startup_apps as sa\nfor a in sa.installed_apps(): print(*a, sep='|')"
     env = dict(os.environ, XDG_DATA_DIRS=str(share.parent), XDG_DATA_HOME=str(tmp_path / "none"))
     out = subprocess.run([sys.executable, "-c", code], env=env, cwd=Path(sa.__file__).parent,
                          capture_output=True, text=True, check=True).stdout
-    assert out.splitlines() == [f"a.desktop|{share}/a.desktop|Alpha|First|sh %U|sh|x",
-                                f"b.desktop|{share}/b.desktop|beta||sh -c b|sh|"]
+    assert out.splitlines() == [f"a.desktop|{share}/a.desktop|alpha|First|sh %U|sh|x",
+                                f"b.desktop|{share}/b.desktop|Beta||sh -c b|sh|"]
 
 
 def test_check_command(tmp_path):
@@ -408,7 +408,7 @@ def test_check_command(tmp_path):
         ("", "sh", (False, "Enter a command.")), ('sh "a', None, (False, "Check the quotes in this command.")),
         ("nope a", None, (True, "Not found: nope." + tail)), ("~/x", None, (True, "Not found: ~/x." + tail)),
         ("sh 50%", None, (True, percent)), ("sh 50%%", None, (True, "")), ("sh %%%", "", (True, percent)),
-        ("sh %U", "sh %U", (True, "")), ("sh  %U", "sh %U", (True, percent)),
+        ("sh %U", "sh %U", (True, "")), ("sh %U", " sh %U ", (True, "")), ("sh  %U", "sh %U", (True, percent)),
         (str(script), None, (True, "Cannot start. Check the command.")),
     ]:
         assert sa.check_command(command, old) == expected, (command, old)
