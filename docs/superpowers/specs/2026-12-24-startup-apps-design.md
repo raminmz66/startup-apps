@@ -1,6 +1,6 @@
 # Startup Apps: design
 
-Date: 2026-12-24. Status: waiting for Ramin's approval.
+Date: 2026-12-24. Status: ready to plan. Ramin approved the scope and layout A; nothing here needs a new decision from him.
 
 ## Intent
 
@@ -106,7 +106,8 @@ Checks, run as you type:
 | Case | Result |
 |---|---|
 | Name empty after trimming | Save disabled |
-| Command empty | Save disabled |
+| Command empty, in a new custom command or after the user cleared it | Save disabled |
+| Entry had no command and the field is still empty | Save allowed, so the name can be changed |
 | `GLib.shell_parse_argv` rejects the command | Save disabled, "Check the quotes in this command." |
 | Program not found | Save allowed, "Not found: PROGRAM. Use the full path; ~ and $HOME do not work here." |
 | A changed command has a `%` that is not part of `%%` | Save allowed, "% has a special meaning here. Write %% for a plain %." |
@@ -129,7 +130,7 @@ The bin removes the entry at once and shows "Shutter removed" with Undo for 10 s
 
 Only the last removal can be undone. A new removal first dismisses the previous toast, which makes step 3 run for it.
 
-If `x.desktop` exists again when Undo is pressed, do not overwrite it. Delete the renamed file and show "Shutter is already back."
+If `x.desktop` exists again when Undo is pressed, never overwrite it. If both are the same (same link target, or two regular files with the same bytes), delete the renamed file and show "Shutter is already back." If they differ, restore the removed one under the first free name (`x-2.desktop`, `x-3.desktop`) and show "Shutter restored as a second entry."
 
 If a system folder has a file with the same name, removing the user's file makes the session use the system one. The toast then says "NAME removed. The system entry with the same name is used again." To keep such an app off, turn it off and do not remove it. The system folders are `gnome/autostart` under each `XDG_DATA_DIRS` folder and `autostart` under each `XDG_CONFIG_DIRS` folder. None of the five current entries has a system twin.
 
@@ -261,7 +262,7 @@ Automatic, with `python3 -m pytest`, using pytest's `tmp_path` for the user, sys
 - Custom names: spaces, Persian, a name already taken in the user or system folder.
 - A command with quotes, a backslash and `%%` comes back the same after save and load.
 - Editing the command removes `TryExec`. Editing a translated name changes the right key.
-- Remove and Undo: file and link, exact bytes, mode and link target; Undo when the name exists again; leftovers cleaned.
+- Remove and Undo: file and link, exact bytes, mode and link target; Undo when the name exists again, with the same and with different contents; leftovers cleaned.
 - Write to a read-only folder fails and changes nothing.
 - `install.sh` and `--uninstall` with a temporary `HOME`.
 
@@ -275,7 +276,7 @@ On the running app, also with a temporary folder:
 - A full pass with the keyboard only, and labels read with Orca or an accessibility inspector.
 - The switch returns to its old value when the folder is read-only.
 - Files added, changed and removed from a terminal while the app is open.
-- The stock tool, run on the same temporary folder, shows the same on and off states.
+- The stock tool, run on the same temporary folder, shows the same on and off states. It does not list entries with `Hidden=true`; that is expected.
 - After install: the icon in the app menu and the dock.
 
 Last, Ramin turns one real entry off and another on, then logs out and in when it suits him. This is the only check of a real login.
