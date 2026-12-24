@@ -341,3 +341,51 @@ def test_restore_when_the_entry_that_is_back_cannot_be_read(folder):
     put(path, "Name=X").chmod(0)
     assert sa.restore_entry(hidden) == "second"
     assert "Name=X" in (folder / "x-2.desktop").read_text() and path.stat().st_mode & 0o777 == 0
+
+
+def app(id="a.desktop", name="A", comment="", command="a %U", program="/bin/a"):
+    return sa.App(id, Path("/x"), name, comment, command, program, "")
+
+
+def test_app_line():
+    a, b, c = app(comment="Note"), app(id="b.desktop", name="B"), app(id="c.desktop", program="/snap/bin/a")
+    assert sa.app_line(a, [a, b]) == "Note"
+    assert sa.app_line(b, [a, b]) == "a %U"
+    assert [sa.app_line(x, [a, b, c]) for x in (a, c)] == ["/bin/a", "/snap/bin/a"]
+
+
+def test_matches():
+    a = app(name="Text Editor", comment="Write", command="gedit %U")
+    assert all(sa.matches(a, q) for q in ("", "EDIT", "write", "GEDIT", " text "))
+    assert not sa.matches(a, "firefox")
+
+
+def test_installed_apps(tmp_path, monkeypatch):
+    # GLib reads XDG_DATA_DIRS once per process, so ask a fresh one.
+    share = tmp_path / "data" / "applications"
+    put(share / "b.desktop", "Name=beta", "Exec=sh -c b")
+    put(share / "a.desktop", "Name=Alpha", "Comment=First", "Exec=sh %U", "Icon=x")
+    put(share / "hidden.desktop", "Name=Hidden", "Exec=sh", "NoDisplay=true")
+    put(share / os.fsdecode(b"bad\xff.desktop"), "Name=Bad name", "Exec=sh")
+    code = "import startup_apps as sa\nfor a in sa.installed_apps(): print(*a, sep='|')"
+    env = dict(os.environ, XDG_DATA_DIRS=str(share.parent), XDG_DATA_HOME=str(tmp_path / "none"))
+    out = subprocess.run([sys.executable, "-c", code], env=env, cwd=Path(sa.__file__).parent,
+                         capture_output=True, text=True, check=True).stdout
+    assert out.splitlines() == [f"a.desktop|{share}/a.desktop|Alpha|First|sh %U|sh|x",
+                                f"b.desktop|{share}/b.desktop|beta||sh -c b|sh|"]
+
+
+def test_check_command(tmp_path):
+    script = put(tmp_path / "script")
+    script.chmod(0o644)
+    tail = " Use the full path; ~ and $HOME do not work here."
+    percent = "% has a special meaning here. Write %% for a plain %."
+    for command, old, expected in [
+        ("sh", None, (True, "")), ("", "", (True, "")), (" ", None, (False, "Enter a command.")),
+        ("", "sh", (False, "Enter a command.")), ('sh "a', None, (False, "Check the quotes in this command.")),
+        ("nope a", None, (True, "Not found: nope." + tail)), ("~/x", None, (True, "Not found: ~/x." + tail)),
+        ("sh 50%", None, (True, percent)), ("sh 50%%", None, (True, "")), ("sh %%%", "", (True, percent)),
+        ("sh %U", "sh %U", (True, "")), ("sh  %U", "sh %U", (True, percent)),
+        (str(script), None, (True, "Cannot start. Check the command.")),
+    ]:
+        assert sa.check_command(command, old) == expected, (command, old)

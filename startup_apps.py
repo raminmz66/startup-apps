@@ -273,10 +273,66 @@ def purge_leftovers():
         purge(hidden)
 
 
-# The window. Nothing above this line uses GTK widgets.
+# Installed apps and the form's checks
+
+class App(NamedTuple):
+    id: str
+    source: Path
+    name: str
+    comment: str
+    command: str
+    program: str
+    icon: str
+
+
+def installed_apps():
+    apps = []
+    for info in Gio.AppInfo.get_all():
+        if info.should_show():
+            with suppress(UnicodeError):  # PyGObject cannot pass on a desktop ID that is not UTF-8
+                icon = info.get_icon()
+                apps.append(App(info.get_id(), Path(info.get_filename()), info.get_name(), info.get_description() or "",
+                                info.get_commandline() or "", info.get_executable() or "",
+                                icon.to_string() if icon else ""))
+    return sorted(apps, key=lambda app: (app.name.casefold(), app.id))
+
+
+def app_line(app, apps):
+    """The text under the name. Apps that share a name show their program instead."""
+    if sum(other.name == app.name for other in apps) > 1:
+        return app.program
+    return app.comment or app.command
+
+
+def matches(app, query):
+    query = query.strip().casefold()
+    return any(query in text.casefold() for text in (app.name, app.comment, app.command))
+
+
+def check_command(command, old):
+    """(can save, message) for the command field. old is None for a new custom command."""
+    command = command.strip()
+    old = None if old is None else old.strip()
+    if not command:
+        return (True, "") if old == "" else (False, "Enter a command.")
+    try:
+        program = GLib.shell_parse_argv(command)[1][0]
+    except GLib.Error:
+        return False, "Check the quotes in this command."
+    problem = program_problem(program)
+    if problem == "missing":
+        return True, f"Not found: {program}. Use the full path; ~ and $HOME do not work here."
+    if problem:
+        return True, BROKEN
+    if command != old and "%" in command.replace("%%", ""):
+        return True, "% has a special meaning here. Write %% for a plain %."
+    return True, ""
+
+
+# The windows. Nothing above this line uses GTK widgets.
 
 # libadwaita dims subtitles; without opacity: 1 the warning is hard to read.
-CSS = b".broken .subtitle { color: mix(@warning_color, @window_fg_color, 0.35); opacity: 1; }"
+CSS = b".broken .subtitle, .form-message { color: mix(@warning_color, @window_fg_color, 0.35); opacity: 1; }"
 
 
 def set_label(widget, text):
@@ -309,6 +365,26 @@ def _one_line(text):
     return GLib.markup_escape_text(" ".join(text.split()))
 
 
+def _fill(window, header, body):
+    """Put a header and a body into a window that Esc closes; return the body's toast overlay."""
+    # Capture: otherwise the search entry, or a toast that is up, takes Esc for itself.
+    keys = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"), Gtk.NamedAction.new("window.close")))
+    window.add_controller(keys)
+    overlay = Adw.ToastOverlay(child=body, vexpand=True)
+    content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    content.append(header)
+    content.append(overlay)
+    window.set_content(content)
+    return overlay
+
+
+def _boxed_list():
+    boxed = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    boxed.add_css_class("boxed-list")
+    return boxed
+
+
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, **properties):
         super().__init__(title="Startup Apps", default_width=480, default_height=560, **properties)
@@ -317,11 +393,12 @@ class MainWindow(Adw.ApplicationWindow):
         self.toast = None  # its Undo toast
         self.messages = set()  # message toasts that are up or waiting
         self.timer = 0
+        self.add_window = None  # the open Add window
 
         self.undo = Gio.SimpleAction(name="undo", enabled=False)
         self.undo.connect("activate", self._undo)
         self.add_action(self.undo)
-        for name, run in (("open-folder", self._open_folder), ("about", self._about)):
+        for name, run in (("add", self._show_add), ("open-folder", self._open_folder), ("about", self._about)):
             action = Gio.SimpleAction(name=name)
             action.connect("activate", run)
             self.add_action(action)
@@ -342,8 +419,7 @@ class MainWindow(Adw.ApplicationWindow):
         empty = Adw.StatusPage(title="No Startup Apps", description="Add apps that should open when you log in.",
                                child=self.add_button)
 
-        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.list.add_css_class("boxed-list")
+        self.list = _boxed_list()
         heading = Gtk.Label(label="Start when you log in", xalign=0)
         heading.add_css_class("heading")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -370,6 +446,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def reload(self):
         """Read the folder; rebuild the rows only if the entries differ, so the focus stays put."""
+        if self.add_window:
+            self.add_window.refresh()  # a file can appear or go without changing the list
         entries = list_entries()
         if entries == [row.entry for row in self.rows]:
             return
@@ -393,8 +471,10 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _row(self, entry):
         row = Adw.ActionRow(title=_one_line(entry.name), title_lines=1, subtitle_lines=1,
-                            subtitle=_one_line(entry.warning or entry.comment or entry.command))
+                            subtitle=_one_line(entry.warning or entry.comment or entry.command),
+                            activatable=entry.readable)
         row.entry = entry
+        row.connect("activated", lambda row: EntryForm(self, row.entry).present())
         if entry.warning:
             row.add_css_class("broken")
             warning = Gtk.Image(icon_name="dialog-warning-symbolic")
@@ -513,6 +593,16 @@ class MainWindow(Adw.ApplicationWindow):
         self.reload()
         return GLib.SOURCE_REMOVE
 
+    # Add
+
+    def _show_add(self, *_):
+        self.add_window = AddWindow(self)
+        self.add_window.connect("close-request", self._add_closed)
+        self.add_window.present()
+
+    def _add_closed(self, window):
+        self.add_window = None
+
     # Menu
 
     def _open_folder(self, *_):
@@ -523,6 +613,171 @@ class MainWindow(Adw.ApplicationWindow):
     def _about(self, *_):
         Gtk.AboutDialog(transient_for=self, modal=True, program_name="Startup Apps", logo_icon_name=APP_ID,
                         comments="Choose which apps start when you log in.").present()
+
+
+class AddWindow(Adw.Window):
+    def __init__(self, main):
+        super().__init__(title="Add Startup App", application=main.get_application(), transient_for=main,
+                         modal=True, default_width=480, default_height=560)
+        self.main = main
+
+        self.search = Gtk.SearchEntry(margin_top=12, margin_start=12, margin_end=12)
+        self.search.get_delegate().set_placeholder_text("Search installed apps")  # GTK 4.6 has no property for it
+        set_label(self.search, "Search installed apps")
+
+        custom = Adw.ActionRow(title="Custom command", subtitle="For a script or an app not in the list",
+                               activatable=True)
+        custom.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic", pixel_size=16,
+                                    margin_start=8, margin_end=8))  # centred over the 32 px app icons
+        custom.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        custom.connect("activated", lambda _: EntryForm(main, add_window=self).present())
+        custom_list = _boxed_list()
+        custom_list.append(custom)
+
+        apps = installed_apps()
+        self.rows = [self._row(app, apps) for app in apps]
+        app_list = _boxed_list()
+        for row in self.rows:
+            app_list.append(row)
+        app_list.set_filter_func(lambda row: matches(row.app, self.search.get_text()))
+        nothing = Gtk.Label(label="No apps found. You can add a custom command instead.", wrap=True,
+                            justify=Gtk.Justification.CENTER, margin_top=18, margin_bottom=18,
+                            margin_start=12, margin_end=12)
+        app_list.set_placeholder(nothing)
+        self.search.connect("search-changed", lambda _: app_list.invalidate_filter())
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                      margin_top=16, margin_bottom=24, margin_start=12, margin_end=12)
+        box.append(custom_list)
+        box.append(app_list)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        body.append(Adw.Clamp(child=self.search))
+        body.append(Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True,
+                                       child=Adw.Clamp(child=box)))
+        self.overlay = _fill(self, Adw.HeaderBar(), body)
+        self.search.grab_focus()
+        self.refresh()
+
+    def _row(self, app, apps):
+        row = Adw.ActionRow(title=_one_line(app.name), title_lines=1, subtitle_lines=1,
+                            subtitle=_one_line(app_line(app, apps)))
+        row.app = app
+        row.add_prefix(icon_image(app.icon))
+        row.button = Gtk.Button(label="Add", valign=Gtk.Align.CENTER)
+        set_label(row.button, f"Add {app.name}")
+        row.button.connect("clicked", self._add, row)
+        row.add_suffix(row.button)
+        return row
+
+    def refresh(self):
+        """Mark the apps that already have a file in the startup folder."""
+        folder = user_folder()
+        for row in self.rows:
+            added = os.path.lexists(folder / row.app.id)
+            if added != row.button.get_sensitive():
+                continue
+            if added and self.get_focus() == row.button:
+                row.grab_focus()  # a disabled button would drop the focus
+            word = "Added" if added else "Add"
+            row.button.set_label(word)
+            row.button.set_sensitive(not added)
+            set_label(row.button, f"{word} {row.app.name}")
+
+    def _add(self, button, row):
+        try:
+            add_app(row.app.source, row.app.id)
+        except ERRORS:
+            if not os.path.lexists(user_folder() / row.app.id):  # else it was there already
+                message_toast(self.overlay, _save_failed(row.app.name))
+                return
+        row.grab_focus()
+        self.main.reload()  # marks the button too
+
+
+def _field(title, entry, *below):
+    label = Gtk.Label(label=title, xalign=0)
+    label.add_css_class("caption")
+    set_label(entry, title)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                  margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+    for widget in (label, entry, *below):
+        box.append(widget)
+    return box
+
+
+def _caption(text=""):
+    label = Gtk.Label(label=text, xalign=0, wrap=True)
+    label.add_css_class("caption")
+    return label
+
+
+class EntryForm(Adw.Window):
+    """Edit an entry, or add a custom command when there is no entry."""
+
+    def __init__(self, main, entry=None, add_window=None):
+        super().__init__(title="Edit Startup App" if entry else "Custom Command", application=main.get_application(),
+                         transient_for=add_window or main, modal=True, default_width=480)
+        self.main, self.entry, self.add_window = main, entry, add_window
+        self.touched = set()  # no "Enter a ..." before the user has changed that field
+
+        header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+        cancel = Gtk.Button(label="Cancel", action_name="window.close")
+        header.pack_start(cancel)
+        self.save = Gtk.Button(label="Save" if entry else "Add")
+        self.save.add_css_class("suggested-action")
+        self.save.connect("clicked", self._save)
+        header.pack_end(self.save)
+
+        self.name = Gtk.Entry(text=entry.name if entry else "", activates_default=True)
+        self.command = Gtk.Entry(text=entry.command if entry else "", activates_default=True)
+        self.messages = {field: _caption() for field in (self.name, self.command)}
+        for field, message in self.messages.items():
+            message.add_css_class("form-message")
+            field.connect("changed", self._changed)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START,
+                       margin_top=24, margin_bottom=24, margin_start=12, margin_end=12)
+        card.add_css_class("card")
+        card.append(_field("Name", self.name, self.messages[self.name]))
+        card.append(Gtk.Separator())
+        note = _caption('Runs without a shell. For pipes, && or variables, use sh -c "..."')
+        card.append(_field("Command", self.command, self.messages[self.command], note))
+        self.overlay = _fill(self, header, Adw.Clamp(child=card))
+        self.set_default_widget(self.save)
+        self.name.grab_focus()
+        self._check()
+
+    def _changed(self, field):
+        self.touched.add(field)
+        self._check()
+
+    def _check(self):
+        named = bool(self.name.get_text().strip())
+        can_save, message = check_command(self.command.get_text(), self.entry.command if self.entry else None)
+        if not self.command.get_text().strip() and self.command not in self.touched:
+            message = ""
+        for field, text in ((self.name, "" if named or self.name not in self.touched else "Enter a name."),
+                            (self.command, message)):
+            self.messages[field].set_label(text)
+            self.messages[field].set_visible(bool(text))
+            field.update_property([Gtk.AccessibleProperty.DESCRIPTION], [text])
+        self.save.set_sensitive(named and can_save)
+
+    def _save(self, _):
+        name, command = self.name.get_text(), self.command.get_text()
+        try:
+            if self.entry:
+                edit_entry(self.entry, name, command)
+            else:
+                add_custom(name, command)
+        except ERRORS as error:
+            gone = self.entry and isinstance(error, FileNotFoundError)
+            message_toast(self.overlay, "This entry no longer exists." if gone else _save_failed(name.strip()))
+            return
+        self.close()
+        if self.add_window:
+            self.add_window.close()
+        self.main.reload()
 
 
 def main():
