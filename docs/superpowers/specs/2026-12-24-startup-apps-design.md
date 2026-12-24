@@ -269,7 +269,7 @@ On the running app, also with a temporary folder:
 
 `dbus-run-session -- env XDG_CONFIG_HOME=/some/temp/folder ./startup_apps.py`
 
-`dbus-run-session` matters. The app allows one instance, so without it a test run would only bring up an already open copy that uses the real folder. A temporary config folder also hides your desktop theme setting, so set `ADW_DEBUG_COLOR_SCHEME=prefer-dark` to see dark mode.
+`dbus-run-session` matters. The app allows one instance, so without it a test run would only bring up an already open copy that uses the real folder. A temporary config folder also hides your desktop theme setting, so for dark mode run `gsettings set org.gnome.desktop.interface color-scheme prefer-dark` inside the same `dbus-run-session` and with the same `XDG_CONFIG_HOME`, before the app. That was tested: it changes only the temporary setting. `ADW_DEBUG_COLOR_SCHEME` has no effect in this libadwaita build.
 
 - Every screen and state above, in light and dark, with a very long name and with `&` and `<` in a name.
 - A full pass with the keyboard only, and labels read with Orca or an accessibility inspector.
