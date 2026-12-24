@@ -292,3 +292,9 @@ def test_a_file_name_that_is_not_utf8(folder):
     with pytest.raises(sa.ERRORS):
         sa.set_enabled(path, False)
     assert path.read_bytes() == before
+
+
+def test_import_needs_no_display():
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    code = "import startup_apps; startup_apps.MainWindow"
+    assert subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent, env=env).returncode == 0
