@@ -1,10 +1,10 @@
 # Startup Apps: design
 
-Date: 2026-12-24. Status: ready to plan. Ramin approved the scope and layout A; nothing here needs a new decision from him.
+Date: 2026-12-24. Status: ready to plan. The scope and layout A are approved.
 
 ## Intent
 
-Ramin wants "a small app which allows me to manage startup apps on my ubuntu, so I could add/remove them via a proper ui". The machine already has Ubuntu's Startup Applications (`gnome-session-properties`). He chose to build a new app because the stock one makes you type commands by hand and looks dated.
+The request: "a small app which allows me to manage startup apps on my ubuntu, so I could add/remove them via a proper ui". The machine already has Ubuntu's Startup Applications (`gnome-session-properties`). A new app is worth it because the stock one makes you type commands by hand and looks dated.
 
 Target: Ubuntu 22.04.5, GNOME 42, X11.
 
@@ -22,13 +22,13 @@ Anti-goals: a bigger startup manager; losing or damaging an entry; a warning on 
 
 ## Who decided what
 
-Ramin decided:
+Decided by the owner:
 
 - A small app.
 - Layout A: one list with a switch and a bin per row, an Add window with search and "Custom command", an Edit window for name and command, Undo after a removal, an empty state and a warning on broken entries.
 - Ubuntu's standard look. No PRODUCT.md or DESIGN.md.
 
-Everything else here is Claude's call and open to change. The calls you would notice while using the app are marked **(call)**.
+Everything else here is a design call and open to change. The calls you would notice while using the app are marked **(call)**.
 
 ## Approaches
 
@@ -84,7 +84,7 @@ A separate window over the main one, titled "Add Startup App", with the cursor i
 2. "Custom command" row, "For a script or an app not in the list". It stays visible whatever the search finds, and opens the form.
 3. Installed apps sorted by name: every `Gio.AppInfo.get_all()` item whose `should_show()` is true. Each has an Add button.
 
-The line under each app is its comment, or its command if it has none. When two visible apps share a name, both show the program path. On this machine the two Firefox entries become `/home/ramin/opt/firefox/firefox` and `/snap/bin/firefox`.
+The line under each app is its comment, or its command if it has none. When two visible apps share a name, both show the program path. On this machine the two Firefox entries become `~/opt/firefox/firefox` and `/snap/bin/firefox`.
 
 Pressing Add saves the entry, turned on. The button becomes a disabled "Added", and the window stays open so more can be added **(call)**. An app also shows "Added" when a file with its desktop ID is already in the user's folder, even if that entry is off or is a broken link.
 
@@ -124,7 +124,7 @@ When the name changes, write the key it was read from. `GLib.KeyFile.get_locale_
 
 ## Removal and Undo
 
-The bin removes the entry at once and shows "Shutter removed" with Undo for 10 seconds **(call)**.
+The bin removes the entry at once and shows "NAME removed" with Undo for 10 seconds **(call)**.
 
 1. Rename `x.desktop` to `.x.desktop.startup-apps-removed` in the same folder. The session reads only names ending in `.desktop`, so it ignores this file.
 2. Undo renames it back. A rename keeps the content, permissions, dates and link target.
@@ -132,7 +132,7 @@ The bin removes the entry at once and shows "Shutter removed" with Undo for 10 s
 
 Only the last removal can be undone, so one key press, double-click or triple-click removes at most one entry: ignore Enter and Space while they repeat, and ignore a mouse removal whose press came within the system's double-click time of the previous press on a bin. A new removal first dismisses the previous toast, which makes step 3 run for it.
 
-If `x.desktop` exists again when Undo is pressed, never overwrite it. If both are the same (same link target, or two regular files with the same bytes), delete the renamed file and show "Shutter is already back." If they differ, restore the removed one under the first free name (`x-2.desktop`, `x-3.desktop`) and show "Shutter restored as a second entry."
+If `x.desktop` exists again when Undo is pressed, never overwrite it. If both are the same (same link target, or two regular files with the same bytes), delete the renamed file and show "NAME is already back." If they differ, restore the removed one under the first free name (`x-2.desktop`, `x-3.desktop`) and show "NAME restored as a second entry."
 
 If a system folder has a file with the same name, removing the user's file makes the session use the system one. The toast then says "NAME removed. The system entry with the same name is used again." To keep such an app off, turn it off and do not remove it. The system folders are `gnome/autostart` under each `XDG_DATA_DIRS` folder and `autostart` under each `XDG_CONFIG_DIRS` folder. None of the five current entries has a system twin.
 
@@ -158,7 +158,7 @@ The stock tool writes `X-GNOME-Autostart-enabled=false` when you untick and `tru
 - On: set `X-GNOME-Autostart-enabled=true` and remove `Hidden`.
 - An entry reads as on when `Hidden` is not true, and `X-GNOME-Autostart-enabled` is absent or true. An invalid `Hidden` value counts as false; an invalid `X-GNOME-Autostart-enabled` value counts as false, so off. The session does the same.
 
-Shutter has both keys, so the stock tool does not list it today. Turning it on once in this app fixes that.
+The stock tool does not list an entry that has both keys. Turning it on once in this app fixes that.
 
 Known limit: a desktop that starts entries through systemd's generator would run entries that are off. The generator's current upstream source does not read the GNOME key either. Check this before moving to a newer Ubuntu. The fix would be to write `Hidden=true` as well, at the cost of the stock tool hiding the entry.
 
@@ -219,7 +219,7 @@ File names:
 - Create the folder on first write, with mode 0700.
 - Never overwrite a file when adding.
 
-Some apps manage their own entry. Windscribe recreated its link at the second it started on 2026-12-24. If you turn it off here and later open it by hand, it may turn its entry back on. The app shows the new state and does not fight it.
+Some apps manage their own entry. A VPN client recreated its link at the second it started on 2026-12-24. If you turn it off here and later open it by hand, it may turn its entry back on. The app shows the new state and does not fight it.
 
 ## States
 
@@ -284,7 +284,7 @@ On the running app, also with a temporary folder:
 - The stock tool, run on the same temporary folder, shows the same on and off states. It does not list entries with `Hidden=true`; that is expected.
 - After install: the icon in the app menu and the dock.
 
-Last, Ramin turns one real entry off and another on, then logs out and in when it suits him. This is the only check of a real login.
+Last, turn one real entry off and another on, then log out and in. This is the only check of a real login.
 
 ## Left to the builder
 

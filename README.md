@@ -17,6 +17,8 @@ Keys: Ctrl+N adds an app, Ctrl+Z undoes a removal, Esc closes the add and edit w
 ## Install
 
 ```bash
+git clone https://github.com/raminmz66/startup-apps.git
+cd startup-apps
 ./install.sh
 ```
 
@@ -53,3 +55,7 @@ dbus-run-session -- env XDG_CONFIG_HOME="$(mktemp -d)" ./startup_apps.py
 ```
 
 Keep `dbus-run-session`. Only one copy of the app runs at a time, so without it you may just bring up a copy that is already open on your real folder.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
