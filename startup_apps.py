@@ -60,6 +60,7 @@ def _load(path):
 
 def _drop(key_file, key):
     # Never list the keys: get_keys() aborts the process on a key name that is not UTF-8.
+    # ponytail: one remove per save, so a key written twice in one file loses one copy each time.
     with suppress(GLib.Error):
         key_file.remove_key(GROUP, key)
 
@@ -234,15 +235,20 @@ def add_custom(name, command):
 
 
 def remove_entry(path):
+    # ponytail: the hidden name is 22 bytes longer, so file names over 233 bytes cannot be removed.
     hidden = path.with_name(f".{path.name}{REMOVED}")
     path.rename(hidden)
     return hidden
 
 
 def _same(a, b):
-    if a.is_symlink() or b.is_symlink():
-        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
-    return a.is_file() and b.is_file() and a.read_bytes() == b.read_bytes()
+    """False when either cannot be read, so Undo keeps both."""
+    try:
+        if a.is_symlink() or b.is_symlink():
+            return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+        return a.is_file() and b.is_file() and a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
 
 
 def restore_entry(hidden):

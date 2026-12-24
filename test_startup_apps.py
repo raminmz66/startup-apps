@@ -298,3 +298,46 @@ def test_import_needs_no_display():
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     code = "import startup_apps; startup_apps.MainWindow"
     assert subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent, env=env).returncode == 0
+
+
+def test_restore_over_a_broken_link(folder):
+    path = put(folder / "x.desktop", "Name=X")
+    hidden = sa.remove_entry(path)
+    path.symlink_to("/no/such")
+    assert sa.restore_entry(hidden) == "second"
+    assert os.readlink(path) == "/no/such"
+
+
+def test_add_custom_skips_a_broken_link(folder):
+    folder.mkdir(parents=True)
+    link = folder / "custom-a.desktop"
+    link.symlink_to("/no/such")
+    assert sa.add_custom("A", "sh").name == "custom-a-2.desktop"
+    assert os.readlink(link) == "/no/such"
+
+
+def test_a_command_edit_keeps_a_name_changed_elsewhere(folder):
+    path = put(folder / "x.desktop", "Name=X", "Exec=sh")
+    entry = sa.read_entry(path)
+    put(path, "Name=Changed elsewhere", "Exec=sh")
+    sa.edit_entry(entry, "X", "sh -c y")
+    assert {"Name=Changed elsewhere", "Exec=sh -c y"} <= set(lines(path))
+
+
+def test_restore_when_a_link_to_another_target_is_back(folder, tmp_path):
+    first, second = put(tmp_path / "first", "Name=X"), put(tmp_path / "second", "Name=X")
+    folder.mkdir(parents=True)
+    path = folder / "x.desktop"
+    path.symlink_to(first)
+    hidden = sa.remove_entry(path)
+    path.symlink_to(second)
+    assert sa.restore_entry(hidden) == "second"
+    assert os.readlink(path) == str(second) and os.readlink(folder / "x-2.desktop") == str(first)
+
+
+def test_restore_when_the_entry_that_is_back_cannot_be_read(folder):
+    path = put(folder / "x.desktop", "Name=X")
+    hidden = sa.remove_entry(path)
+    put(path, "Name=X").chmod(0)
+    assert sa.restore_entry(hidden) == "second"
+    assert "Name=X" in (folder / "x-2.desktop").read_text() and path.stat().st_mode & 0o777 == 0
