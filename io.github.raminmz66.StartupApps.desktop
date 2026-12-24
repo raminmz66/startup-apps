@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Startup Apps
+Comment=Choose which apps start when you log in
+Exec=startup-apps
+Icon=io.github.raminmz66.StartupApps
+StartupWMClass=io.github.raminmz66.StartupApps
+Categories=GNOME;GTK;Settings;
+Terminal=false

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- blue tile with a darker bottom edge -->
+  <rect x="12" y="14" width="104" height="104" rx="24" fill="#1a5fb4"/>
+  <rect x="12" y="8" width="104" height="104" rx="24" fill="#3584e4"/>
+  <!-- rocket, drawn upright and tilted -->
+  <g transform="translate(67 57) rotate(45) translate(0 -3)">
+    <path d="M -9 27 C -12 37 -5 44 0 52 C 5 44 12 37 9 27 Z" fill="#ffa348"/>
+    <path d="M -4 27 C -5 33 -2 37 0 41 C 2 37 5 33 4 27 Z" fill="#f9f06b"/>
+    <path d="M -15 -1 C -27 6 -31 16 -30 31 L -13 21 Z M 15 -1 C 27 6 31 16 30 31 L 13 21 Z" fill="#ed333b"/>
+    <rect x="-10" y="21" width="20" height="7" rx="2" fill="#3d3846"/>
+    <path d="M 0 -45 C 13 -35 19 -21 19 -5 C 19 5 17 15 14 23 L -14 23 C -17 15 -19 5 -19 -5 C -19 -21 -13 -35 0 -45 Z" fill="#ffffff"/>
+    <circle cx="0" cy="-12" r="9.5" fill="#1c71d8" stroke="#9a9996" stroke-width="3.5"/>
+  </g>
+</svg>

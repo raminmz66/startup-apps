@@ -412,3 +412,60 @@ def test_check_command(tmp_path):
         (str(script), None, (True, "Cannot start. Check the command.")),
     ]:
         assert sa.check_command(command, old) == expected, (command, old)
+
+
+# The installer, always with a temporary HOME
+
+ROOT = Path(__file__).parent
+
+
+def install(home, *args, **env):
+    return subprocess.run([str(ROOT / "install.sh"), *args], cwd=home, env={**os.environ, "HOME": str(home), **env},
+                          capture_output=True, text=True)
+
+
+def files(home):
+    return sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file())
+
+
+def test_install_and_uninstall(tmp_path):
+    home = tmp_path / "my home"
+    mine = put(home / ".config" / "autostart" / "mine.desktop", "Name=M")
+    assert install(home).returncode == 0
+    entry = home / ".local/share/applications" / f"{sa.APP_ID}.desktop"
+    assert files(home) == [".config/autostart/mine.desktop", ".local/bin/startup-apps",
+                           f".local/share/applications/{sa.APP_ID}.desktop",
+                           f".local/share/icons/hicolor/scalable/apps/{sa.APP_ID}.svg"]
+    assert f'Exec="{home}/.local/bin/startup-apps"' in lines(entry) and f"StartupWMClass={sa.APP_ID}" in lines(entry)
+    assert os.access(home / ".local/bin/startup-apps", os.X_OK)
+    assert subprocess.run(["desktop-file-validate", entry]).returncode == 0
+    assert install(home).returncode == 0  # again, as an update
+    assert install(home, "--uninstall").returncode == 0
+    assert files(home) == [".config/autostart/mine.desktop"] and mine.exists()
+    assert install(home, "--uninstall").returncode == 0  # nothing left to remove
+
+
+def test_install_without_gtk(tmp_path):
+    home, fake = tmp_path / "home", tmp_path / "fake"
+    home.mkdir()
+    fake.mkdir()
+    (fake / "gi.py").write_text("raise ImportError")
+    result = install(home, PYTHONPATH=str(fake))
+    assert result.returncode == 1 and files(home) == []
+    assert "sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" in result.stdout + result.stderr
+
+
+def test_install_refuses_an_unknown_argument(tmp_path):
+    for args in (["--help-me"], ["--uninstall", "now"]):
+        assert install(tmp_path, *args).returncode == 2
+    assert not (tmp_path / ".local").exists()
+
+
+def test_install_refreshes_an_existing_icon_cache(tmp_path):
+    home = tmp_path / "home"
+    cache = home / ".local/share/icons/hicolor/icon-theme.cache"
+    put(cache.parent / "scalable/apps/other.svg", head="<svg/>")  # with no icons at all, GTK drops the cache
+    for args in ([], ["--uninstall"]):
+        cache.write_text("stale")
+        assert install(home, *args).returncode == 0
+        assert cache.read_bytes() != b"stale"
