@@ -126,9 +126,9 @@ The bin removes the entry at once and shows "Shutter removed" with Undo for 10 s
 
 1. Rename `x.desktop` to `.x.desktop.startup-apps-removed` in the same folder. The session reads only names ending in `.desktop`, so it ignores this file.
 2. Undo renames it back. A rename keeps the content, permissions, dates and link target.
-3. When the toast ends or the window closes, delete the renamed file. Also delete leftovers with this suffix at startup, in case the app was killed.
+3. When the toast ends or the window closes, delete the renamed file. Leftovers with this suffix at startup come from a failed Undo or a killed app. Restore them like Undo does, so nothing is lost without a word.
 
-Only the last removal can be undone. A new removal first dismisses the previous toast, which makes step 3 run for it.
+Only the last removal can be undone, so one key press must never remove more than one entry: ignore Enter and Space while they repeat. A new removal first dismisses the previous toast, which makes step 3 run for it.
 
 If `x.desktop` exists again when Undo is pressed, never overwrite it. If both are the same (same link target, or two regular files with the same bytes), delete the renamed file and show "Shutter is already back." If they differ, restore the removed one under the first free name (`x-2.desktop`, `x-3.desktop`) and show "Shutter restored as a second entry."
 
@@ -229,6 +229,7 @@ Some apps manage their own entry. Windscribe recreated its link at the second it
 | Add fails | The button stays "Add". Same message, in the Add window |
 | Form cannot be saved | The window stays open with the text kept, and the same message |
 | Removal or Undo fails | The list shows what is really on disk. Toast: "Could not remove NAME." or "Could not restore NAME." |
+| Startup folder cannot be opened from the menu | Toast: "Could not open the startup folder." |
 | Entry cannot be read | Row with the file name, warning icon and "Cannot be read". No switch, no Edit; the bin works |
 | Entry cannot start | Warning icon and the text from section 3 |
 | Folder changed by another program | The list updates by itself |
@@ -262,7 +263,7 @@ Automatic, with `python3 -m pytest`, using pytest's `tmp_path` for the user, sys
 - Custom names: spaces, Persian, a name already taken in the user or system folder.
 - A command with quotes, a backslash and `%%` comes back the same after save and load.
 - Editing the command removes `TryExec`. Editing a translated name changes the right key.
-- Remove and Undo: file and link, exact bytes, mode and link target; Undo when the name exists again, with the same and with different contents; leftovers cleaned.
+- Remove and Undo: file and link, exact bytes, mode and link target; Undo when the name exists again, with the same and with different contents; leftovers restored at startup.
 - Write to a read-only folder fails and changes nothing.
 - `install.sh` and `--uninstall` with a temporary `HOME`.
 
